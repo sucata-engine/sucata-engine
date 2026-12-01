@@ -66,7 +66,7 @@ jobs:
       - name: Setup Odin
         uses: laytan/setup-odin@v2
         with:
-          release: latest
+          release: dev-2026-11a
           build-type: release_native
           token: ${{ secrets.GITHUB_TOKEN }}
 
@@ -74,7 +74,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libglu1-mesa-dev mesa-common-dev xorg-dev libasound-dev
+          sudo apt-get install -y libglu1-mesa-dev mesa-common-dev xorg-dev libasound-dev libcurl4-openssl-dev
 
       - name: Setup MSVC dev environment for sokol
         if: runner.os == 'Windows'
@@ -112,6 +112,30 @@ jobs:
         run: |
           echo "LIBRARY_PATH=${{ steps.sdl.outputs.prefix }}/lib:$LIBRARY_PATH" >> "$GITHUB_ENV"
           echo "CPATH=${{ steps.sdl.outputs.prefix }}/include:$CPATH" >> "$GITHUB_ENV"
+
+      - name: Build static lz4
+        if: runner.os != 'Windows'
+        run: |
+          set -e
+          git clone --quiet --depth 1 --branch v1.10.0 https://github.com/lz4/lz4 "$RUNNER_TEMP/lz4-src"
+          CFLAGS="-O3 -fPIC"
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            CFLAGS="$CFLAGS -mmacosx-version-min=11.0"
+            brew unlink lz4 2>/dev/null || true
+          fi
+          make -C "$RUNNER_TEMP/lz4-src/lib" liblz4.a CFLAGS="$CFLAGS"
+          mkdir -p "$RUNNER_TEMP/lz4-static"
+          cp "$RUNNER_TEMP/lz4-src/lib/liblz4.a" "$RUNNER_TEMP/lz4-static/"
+          echo "SUCATA_LINKER_FLAGS=-L$RUNNER_TEMP/lz4-static" >> "$GITHUB_ENV"
+
+      - name: Check SucataJS bundle is up to date
+        if: runner.os == 'Linux'
+        run: |
+          set -e
+          cd sucata-cli/web
+          npm ci
+          npm run build
+          git diff --exit-code dist
 
       # Odin's vendor:stb (sucata-cli image recompression) and vendor:miniaudio
       # (sucata-player audio) ship source only — need their own one-time
@@ -198,6 +222,10 @@ jobs:
 
           if [ "$RUNNER_OS" = "Windows" ]; then
             cp sucata-player/lua51.dll sucata-player/SDL3.dll "$PKG/"
+          elif [ "$RUNNER_OS" = "macOS" ]; then
+            cp -L "${{ steps.sdl.outputs.prefix }}/lib/libSDL3.0.dylib" "$PKG/"
+          else
+            cp -L "${{ steps.sdl.outputs.prefix }}/lib/libSDL3.so.0" "$PKG/"
           fi
 
           if [ -d sucata-player/licenses ]; then
@@ -209,6 +237,43 @@ jobs:
             cp "sucata-cli/sokol-shdc/${{ matrix.shdc-bin }}" "$PKG/sokol-shdc/"
             chmod +x "$PKG/sokol-shdc/${{ matrix.shdc-bin }}"
           fi
+
+      - name: Verify package dependencies
+        if: runner.os != 'Windows'
+        run: |
+          set -e
+          PKG="dist/${{ matrix.target }}"
+          fail=0
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            test -f "$PKG/libSDL3.0.dylib" || { echo "::error::libSDL3.0.dylib is missing from the package"; fail=1; }
+            for bin in sucata sucata-player; do
+              echo "== $bin"
+              otool -L "$PKG/$bin" | tail -n +2
+              if otool -L "$PKG/$bin" | tail -n +2 | grep -E "/opt/homebrew|/usr/local|/opt/local|liblz4"; then
+                echo "::error::$bin links a library that players won't have"
+                fail=1
+              fi
+            done
+            if ! otool -l "$PKG/sucata-player" | grep -A2 LC_RPATH | grep -q "@loader_path"; then
+              echo "::error::sucata-player has no @loader_path rpath, it won't find libSDL3.0.dylib"
+              fail=1
+            fi
+          else
+            test -f "$PKG/libSDL3.so.0" || { echo "::error::libSDL3.so.0 is missing from the package"; fail=1; }
+            for bin in sucata sucata-player; do
+              echo "== $bin"
+              readelf -d "$PKG/$bin" | grep -E "NEEDED|RUNPATH|RPATH"
+              if readelf -d "$PKG/$bin" | grep -q "liblz4"; then
+                echo "::error::$bin links liblz4 dynamically"
+                fail=1
+              fi
+              if (cd "$PKG" && env -u LD_LIBRARY_PATH ldd "./$bin" | grep "not found"); then
+                echo "::error::$bin has libraries that are not found"
+                fail=1
+              fi
+            done
+          fi
+          exit $fail
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
