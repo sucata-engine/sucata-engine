@@ -32,7 +32,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: ubuntu-22.04
             target: sucata-linux-amd64
             ext: ""
             shdc-bin: sokol-shdc-linux
@@ -240,6 +240,8 @@ jobs:
 
       - name: Verify package dependencies
         if: runner.os != 'Windows'
+        env:
+          MAX_GLIBC: "2.35"
         run: |
           set -e
           PKG="dist/${{ matrix.target }}"
@@ -272,6 +274,13 @@ jobs:
                 fail=1
               fi
             done
+            max_glibc=$(objdump -T "$PKG/sucata" "$PKG/sucata-player" "$PKG/libSDL3.so.0" \
+              | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -Vu | tail -n 1)
+            echo "== highest glibc required: $max_glibc (limit $MAX_GLIBC)"
+            if [ "$(printf '%s\n' "$max_glibc" "$MAX_GLIBC" | sort -V | tail -n 1)" != "$MAX_GLIBC" ]; then
+              echo "::error::package requires GLIBC_$max_glibc, players with older distros won't be able to run it (limit $MAX_GLIBC)"
+              fail=1
+            fi
           fi
           exit $fail
 
