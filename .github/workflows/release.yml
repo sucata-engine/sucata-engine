@@ -95,16 +95,17 @@ jobs:
           xcode-select -p
           echo "/usr/bin" >> "$GITHUB_PATH"
 
-      # sucata-player links SDL3 (gamepad) via Odin's `system:SDL3` foreign
-      # import on Linux/macOS — Windows is fine as-is since Odin's vendor:sdl3
-      # already ships a prebuilt SDL3.dll/.lib for it.
+      # sucata-player links SDL3 (gamepad, dialogs) via Odin's `system:SDL3`
+      # foreign import on Linux/macOS and Odin's vendor SDL3.lib on Windows;
+      # the shared library shipped next to the player is built here on every OS.
       - name: Setup SDL3
-        if: runner.os != 'Windows'
         id: sdl
         uses: libsdl-org/setup-sdl@main
         with:
           version: 3-latest
-          install-linux-dependencies: true
+          build-type: Release
+          discriminator: ${{ matrix.os }}-${{ runner.arch }}
+          install-linux-dependencies: ${{ runner.os != 'Windows' }}
           add-to-environment: true
 
       - name: Expose SDL3 to the linker
@@ -221,7 +222,8 @@ jobs:
           chmod +x "$PKG/sucata${{ matrix.ext }}" "$PKG/sucata-player${{ matrix.ext }}"
 
           if [ "$RUNNER_OS" = "Windows" ]; then
-            cp sucata-player/lua51.dll sucata-player/SDL3.dll "$PKG/"
+            cp sucata-player/lua51.dll "$PKG/"
+            cp "$(cygpath -u '${{ steps.sdl.outputs.prefix }}')/bin/SDL3.dll" "$PKG/"
           elif [ "$RUNNER_OS" = "macOS" ]; then
             cp -L "${{ steps.sdl.outputs.prefix }}/lib/libSDL3.0.dylib" "$PKG/"
           else
