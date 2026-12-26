@@ -63,6 +63,16 @@ jobs:
           ref: ${{ inputs.player-ref }}
           path: sucata-player
 
+      - name: Check that the version matches the engine
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          engine=$(sed -n 's/^VERSION :: "\(.*\)".*/\1/p' sucata-player/src/core/core.odin | tr -d '\r')
+          if [ "$engine" != "$VERSION" ]; then
+            echo "::error::releasing $VERSION, but sucata-player says $engine in src/core/core.odin"
+            exit 1
+          fi
+
       - name: Setup Odin
         uses: laytan/setup-odin@v2
         with:
@@ -181,7 +191,7 @@ jobs:
             if ($code -ne 0) { throw "install-shared failed for $pkg (exit $code)" }
           }
 
-      - name: Verify LuaJIT build
+      - name: Verify LuaJIT and ENet builds
         run: |
           set -e
           for pkg in sucata-cli sucata-player; do
@@ -198,6 +208,16 @@ jobs:
               echo "ok: $f"
             done
           done
+          case "$RUNNER_OS" in
+            Windows) enet="sucata-player/src/enet/lib/windows/enet64.lib" ;;
+            macOS)   enet="sucata-player/src/enet/lib/darwin/libenet.a" ;;
+            *)       enet="sucata-player/src/enet/lib/linux/libenet.a" ;;
+          esac
+          if [ ! -f "$enet" ]; then
+            echo "::error::ENet artifact missing: $enet"
+            exit 1
+          fi
+          echo "ok: $enet"
 
       - name: Build sucata-cli + sucata-player (release)
         run: |
@@ -286,6 +306,31 @@ jobs:
           fi
           exit $fail
 
+      - name: Smoke test the package
+        timeout-minutes: 5
+        run: |
+          set -eo pipefail
+          SUCATA="$PWD/dist/${{ matrix.target }}/sucata${{ matrix.ext }}"
+
+          "$SUCATA" version
+
+          cd "$GITHUB_WORKSPACE/sucata-player/test/net/loopback"
+          "$SUCATA" run main.lua 2>&1 | tee "$RUNNER_TEMP/net.log"
+          if ! grep -q "falhas: 0, sem resposta: 0" "$RUNNER_TEMP/net.log"; then
+            echo "::error::the packaged player failed the network loopback test"
+            exit 1
+          fi
+
+          cd "$GITHUB_WORKSPACE/sucata-player/test/graphic"
+          "$SUCATA" build main.lua --target web 2>&1 | tee "$RUNNER_TEMP/web.log"
+          if grep -q "ERROR" "$RUNNER_TEMP/web.log"; then
+            echo "::error::the packaged CLI failed to build the graphic test for the web"
+            exit 1
+          fi
+          for f in index.html sucata.js sucata.wasm assets.scta; do
+            test -s "build/web/$f" || { echo "::error::build/web/$f is missing"; exit 1; }
+          done
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
@@ -300,9 +345,11 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Bump VERSION
+        if: ${{ !inputs.prerelease }}
         run: echo "${{ inputs.version }}" > VERSION
 
       - name: Commit VERSION bump
+        if: ${{ !inputs.prerelease }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
