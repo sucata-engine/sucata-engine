@@ -29,9 +29,8 @@ elif [[ "$OS" == "Linux" ]]; then
     TARGET="sucata-linux-amd64"
     SOKOLSHDC="sokol-shdc-linux"
   elif [[ "$ARCH" == "aarch64" || "$ARCH" == "arm64" ]]; then
-    #TARGET="sucata-linux-arm64"
-    echo "ERROR: Unsupported Linux architecture: $ARCH"
-    exit 1
+    TARGET="sucata-linux-arm64"
+    SOKOLSHDC="sokol-shdc-linux-arm"
   else
     echo "ERROR: Unsupported Linux architecture: $ARCH"
     exit 1
